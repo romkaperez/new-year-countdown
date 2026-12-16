@@ -94,13 +94,14 @@
   @keyframes pop { from { transform: scale(.3); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 
   /* кнопка звука */
-  #sound {
-    position: fixed; right: 18px; bottom: 18px; z-index: 7;
+  #buttons { position: fixed; right: 18px; bottom: 18px; z-index: 7; display: flex; gap: 10px; }
+  #buttons button {
     padding: 10px 16px; border-radius: 30px; cursor: pointer;
     border: 1px solid rgba(233,196,106,.6); background: rgba(6,18,43,.75); color: #fff;
     font-size: 15px;
   }
-  #sound:hover { background: rgba(233,196,106,.25); }
+  #buttons button:hover { background: rgba(233,196,106,.25); }
+  #sound.on { border-color: #7fd17f; }
   #testinfo { position: fixed; left: 12px; bottom: 12px; z-index: 7; font-size: 12px; opacity: .5; }
 </style>
 </head>
@@ -125,7 +126,7 @@
   <!-- 31 декабря -->
   <section id="ceremony" class="hidden" style="display:flex;flex-direction:column;align-items:center;gap:2.2vh">
     <h2>31 декабря</h2>
-    <div class="clock-wrap"><svg id="dial" viewBox="-100 -100 200 200"></svg></div>
+    <div id="slot-cer"><div class="clock-wrap" id="clock"><svg id="dial" viewBox="-100 -100 200 200"></svg></div></div>
     <div class="left-label">до Нового <span id="cer-year"></span> года</div>
     <div class="digital" id="cer-left">00:00:00</div>
   </section>
@@ -138,7 +139,10 @@
 </main>
 
 <div id="final" class="hidden"></div>
-<button id="sound">🔔 Включить звук курантов</button>
+<div id="buttons">
+  <button id="demo">▶ Послушать куранты</button>
+  <button id="sound">🔔 Включить звук курантов</button>
+</div>
 <div id="testinfo"></div>
 
 <script>
@@ -150,7 +154,7 @@ let offset = 0;
   const y = new Date().getFullYear();
   const fake = {
     "31":       new Date(y, 11, 31, 23, 50, 0),
-    "midnight": new Date(y, 11, 31, 23, 59, 45),
+    "midnight": new Date(y, 11, 31, 23, 59, 30),
     "ny":       new Date(y + 1, 0, 1, 0, 0, 3),
     "countdown":new Date(y, 11, 20, 12, 0, 0),
   }[TEST];
@@ -293,41 +297,94 @@ function drawFireworks() {
 }
 
 // ------------------------------------------------------------------ звук: бой курантов
-let audio = null;
+// Браузер разрешает звук только после нажатия на страницу, поэтому есть кнопка.
+let audio = null, master = null;
 const soundBtn = document.getElementById("sound");
+function enableSound() {
+  if (audio) return;
+  audio = new (window.AudioContext || window.webkitAudioContext)();
+  const comp = audio.createDynamicsCompressor();
+  master = audio.createGain();
+  master.gain.value = .7;
+  master.connect(comp).connect(audio.destination);
+  soundBtn.textContent = "🔔 Звук включён";
+  soundBtn.classList.add("on");
+}
 soundBtn.onclick = () => {
-  if (!audio) {
-    audio = new (window.AudioContext || window.webkitAudioContext)();
-    soundBtn.textContent = "🔔 Звук включён";
-    bell(0);
-  } else {
-    audio.close(); audio = null;
-    soundBtn.textContent = "🔔 Включить звук курантов";
-  }
+  if (!audio) { enableSound(); note(0, NOTES.E, 2); return; }
+  audio.close(); audio = null; master = null; scheduledFor = null;
+  soundBtn.textContent = "🔔 Включить звук курантов";
+  soundBtn.classList.remove("on");
 };
-function bell(delay, low = false) {
+
+// Колокол = сумма обертонов с затуханием (как у настоящего колокола: гул, основной тон, малая терция, квинта, октава).
+const PARTIALS = [[.5, .35], [1, .6], [1.19, .22], [1.5, .16], [2, .28], [2.74, .1], [3.76, .05]];
+function ring(delay, freq, decay, volume) {
   if (!audio) return;
-  const t0 = audio.currentTime + delay;
-  const base = low ? 196 : 392;
-  [[1, .5], [2.01, .22], [2.76, .15], [5.4, .07]].forEach(([mul, vol]) => {
+  const t0 = audio.currentTime + Math.max(0, delay);
+  for (const [mul, vol] of PARTIALS) {
     const o = audio.createOscillator(), g = audio.createGain();
-    o.frequency.value = base * mul;
+    o.frequency.value = freq * mul;
     g.gain.setValueAtTime(0, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + .01);
-    g.gain.exponentialRampToValueAtTime(.0001, t0 + 3.5);
-    o.connect(g).connect(audio.destination);
-    o.start(t0); o.stop(t0 + 3.6);
+    g.gain.linearRampToValueAtTime(vol * volume, t0 + .008);
+    g.gain.exponentialRampToValueAtTime(.0001, t0 + decay * (mul < 1 ? 1.4 : 1 / Math.sqrt(mul)));
+    o.connect(g).connect(master);
+    o.start(t0); o.stop(t0 + decay * 1.5);
+  }
+}
+const NOTES = { B3: 246.94, E: 329.63, Fs: 369.99, Gs: 415.30 };
+const note = (delay, f, decay = 2.6) => ring(delay, f, decay, .45);
+const strike = delay => ring(delay, 130.81, 7, 1);    // большой колокол: низкий тон, долгое затухание
+
+// Мелодия перед боем: 4 фразы по 4 ноты (как у часов на башне), ~14 секунд.
+const PHRASES = [
+  ["E", "Gs", "Fs", "B3"], ["E", "Fs", "Gs", "E"],
+  ["Gs", "E", "Fs", "B3"], ["B3", "Fs", "Gs", "E"],
+];
+const NOTE_LEN = .75, MELODY_LEN = PHRASES.length * 4 * NOTE_LEN + (PHRASES.length - 1) * NOTE_LEN;
+const STRIKE_GAP = 2.5;
+function melody(delay, phrases = PHRASES) {
+  let t = delay;
+  phrases.forEach((ph, i) => {
+    ph.forEach((n, j) => note(t + j * NOTE_LEN, NOTES[n], i === phrases.length - 1 && j === 3 ? 4 : 2.6));
+    t += 5 * NOTE_LEN;
   });
 }
 
+// Куранты к полуночи: мелодия заканчивается перед 00:00:00, первый удар — ровно в полночь.
+let scheduledFor = null;
+function scheduleChimes(secondsToMidnight, year) {
+  if (!audio || scheduledFor === year) return;
+  scheduledFor = year;
+  const melodyStart = secondsToMidnight - MELODY_LEN - 1;
+  if (melodyStart >= 0) melody(melodyStart);
+  for (let i = 0; i < 12; i++) strike(secondsToMidnight + i * STRIKE_GAP);
+}
+
+document.getElementById("demo").onclick = () => {
+  enableSound();
+  if (audio.state === "suspended") audio.resume();
+  melody(0, PHRASES.slice(0, 2));
+  for (let i = 0; i < 3; i++) strike(2 * 5 * NOTE_LEN + .5 + i * STRIKE_GAP);
+};
+
+// Проверка расписания и в фоновой вкладке (там requestAnimationFrame засыпает).
+setInterval(() => {
+  const t = now();
+  if (t.getMonth() !== 11 || t.getDate() !== 31) return;
+  const left = (new Date(t.getFullYear() + 1, 0, 1) - t) / 1000;
+  if (left <= MELODY_LEN + 4) scheduleChimes(left, t.getFullYear());
+}, 250);
+
 // ------------------------------------------------------------------ главный цикл
 const $ = id => document.getElementById(id);
-let mode = "", lastSec = -1, chimed = false;
+let mode = "", lastSec = -1;
 function setMode(m) {
   if (m === mode) return;
   mode = m;
   for (const id of ["countdown", "ceremony", "celebrate"]) $(id).classList.toggle("hidden", id !== m);
   if (m !== "ceremony") $("final").classList.add("hidden");
+  $("buttons").classList.toggle("hidden", m !== "ceremony");   // звук — только 31 декабря
 }
 
 function frame() {
@@ -344,10 +401,6 @@ function frame() {
   if (isJan1) {
     setMode("celebrate");
     $("ny-year").textContent = y;
-    if (!chimed) {                  // полночь: 12 ударов курантов
-      chimed = true;
-      for (let i = 0; i < 12; i++) bell(i * 1.6, true);
-    }
     if (Math.random() < .06) launch();
     drawFireworks();
   } else if (isDec31) {
@@ -362,7 +415,6 @@ function frame() {
       if (secLeft !== lastSec) {
         fin.textContent = secLeft;
         fin.classList.remove("pulse"); void fin.offsetWidth; fin.classList.add("pulse");
-        bell(0);
       }
     } else fin.classList.add("hidden");
     lastSec = secLeft;
