@@ -1,2 +1,5 @@
 bot/token.txt
+bot/.webhook_secret
+bot/.vercel/
+.vercel/
 __pycache__/
